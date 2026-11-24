@@ -60,7 +60,7 @@ try {
   PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS ent (coll TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (coll, id));
-  CREATE TABLE IF NOT EXISTS creds (agent_id TEXT PRIMARY KEY, hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','agent')));
+  CREATE TABLE IF NOT EXISTS creds (agent_id TEXT PRIMARY KEY, hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','agent','viewer')));
   CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, agent_id TEXT NOT NULL, expires INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS sessions_agent ON sessions(agent_id);
   CREATE TABLE IF NOT EXISTS notifs (id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
@@ -71,6 +71,15 @@ try {
     scope TEXT NOT NULL CHECK (scope IN ('read','write')), created INTEGER NOT NULL, expires INTEGER NOT NULL, last_used INTEGER, last_ip TEXT);
   CREATE INDEX IF NOT EXISTS apitokens_agent ON apitokens(agent_id);
 `);
+  // DESK-GAP-002: databases created before 3.4.1 allow only admin/agent in creds.role. SQLite cannot alter a CHECK
+  // constraint, so rebuild the (small) table once inside a transaction; rows are copied unchanged.
+  const credSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='creds'").get() || {}).sql || '';
+  if (!credSql.includes("'viewer'")) {
+    db.exec(`BEGIN IMMEDIATE;
+      CREATE TABLE creds_v2 (agent_id TEXT PRIMARY KEY, hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','agent','viewer')));
+      INSERT INTO creds_v2 (agent_id, hash, role) SELECT agent_id, hash, role FROM creds;
+      DROP TABLE creds; ALTER TABLE creds_v2 RENAME TO creds; COMMIT;`);
+  }
   const qc = db.prepare('PRAGMA quick_check').get(); const v = qc && Object.values(qc)[0];
   if (v !== 'ok' && process.env.ALLOW_CORRUPT_DB !== 'true') dbFatal('integrity check failed: ' + v);
 } catch (e) { dbFatal(e.message); }
@@ -350,6 +359,10 @@ function serveStatic(res, p) {
 }
 
 const routes = [];
+/* Roles: admin (everything), agent (work tickets/assets), viewer (DESK-GAP-002: read-only — may read everything an agent
+ * can read, and may only change its own session, password, preferences and notification read-state). */
+const ROLES = ['admin', 'agent', 'viewer'];
+const VIEWER_WRITES = /^\/api\/(logout|me\/password|me\/prefs|notifications\/read)$/;
 const route = (m, pattern, auth, fn, limit, opts) => routes.push({ m, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), auth, fn, limit: limit || 2e6, raw: !!(opts && opts.raw) });
 const HANDLED = Symbol('handled'); // a route that streamed its own response
 function readRaw(req, limit) {
@@ -985,7 +998,7 @@ route('PUT', '/api/settings', 'admin', (ctx) => {
 /* ======================= API: user access (admin) ======================= */
 route('PUT', '/api/agents/:id/access', 'admin', async (ctx) => {
   const id = ctx.params.id; const a = S.agents.find(x => x.id === id); if (!a) throw httpErr(404, 'not_found');
-  const role = ctx.body.role; if (role !== 'admin' && role !== 'agent') throw C.err('v_req2');
+  const role = ctx.body.role; if (!ROLES.includes(role)) throw C.err('v_req2');
   const cred = q.credGet.get(id);
   if (cred && cred.role === 'admin' && role !== 'admin' && q.adminCount.get().n <= 1) throw C.err('last_admin');
   audit(ctx, 'agent.access', a.email, { role: [cred ? cred.role : null, role], password: !!ctx.body.password });
@@ -1139,6 +1152,7 @@ const server = http.createServer(async (req, res) => {
       if (!ctx.user) return send(res, 401, { error: 'auth' });
       if (ctx.user.viaToken && ctx.user.scope === 'read' && req.method !== 'GET') return send(res, 403, { error: 'token_read_only' });
       if (r.auth === 'admin' && ctx.user.role !== 'admin') return send(res, 403, { error: 'forbidden' });
+      if (ctx.user.role === 'viewer' && req.method !== 'GET' && !VIEWER_WRITES.test(p)) return send(res, 403, { error: 'viewer_read_only' });
     }
     if (req.method !== 'GET') {
       if (r.raw) { if (+(req.headers['content-length'] || 0) > r.limit) throw httpErr(413, 'too_large'); ctx.body = await readRaw(req, r.limit); }

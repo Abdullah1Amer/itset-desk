@@ -126,7 +126,7 @@ const L={
  loadDemo:['تحميل بيانات تجريبية للتجربة (تذاكر وأصول وموظفين وهميين)','Load demo data to explore (sample tickets, assets and agents)'], startBtn:['ابدأ','Get started'],
  logout:['تسجيل الخروج','Sign out'], myAccount:['حسابي','My account'], changePw:['تغيير كلمة المرور','Change password'], currentPw:['كلمة المرور الحالية','Current password'], newPw:['كلمة المرور الجديدة','New password'],
  pwChanged:['تم تغيير كلمة المرور. الجلسات الأخرى اتقفلت.','Password changed. Other sessions were signed out.'],
- role:['الصلاحية','Role'], r_admin:['مدير النظام','Admin'], r_agent:['موظف دعم','Agent'], noLogin:['بدون دخول','No login'], access:['الدخول','Access'],
+ role:['الصلاحية','Role'], r_admin:['مدير النظام','Admin'], r_agent:['موظف دعم','Agent'], r_viewer:['مشاهد (قراءة فقط)','Viewer (read-only)'], noLogin:['بدون دخول','No login'], access:['الدخول','Access'],
  setAccess:['الصلاحية وكلمة المرور','Role & password'], revoke:['إلغاء الدخول','Revoke login'], newAgent:['إضافة موظف','Add agent'],
  pwOptional:['اختياري — اتركها فارغة لإضافة الموظف بدون دخول','Optional — leave empty to add without a login'], pwKeep:['اتركها فارغة للإبقاء على كلمة المرور الحالية','Leave empty to keep the current password'],
  confirmRevoke:['إلغاء دخول هذا الموظف؟ هيتعمل له تسجيل خروج فوراً.','Revoke this agent\'s login? They will be signed out immediately.'],
@@ -137,7 +137,7 @@ const L={
  /* server error codes */
  e_v_pw:['كلمة المرور لازم تكون 8 أحرف على الأقل','Password must be at least 8 characters'], e_dup_email:['البريد مستخدم لموظف آخر','Email already used by another agent'],
  e_dup_tag:['كود الأصل مستخدم بالفعل','Asset tag already exists'], e_in_use:['لا يمكن الحذف: العنصر مستخدم. عطّله أو انقل التذاكر أولاً.','Cannot delete: it is in use. Deactivate it or move its tickets first.'],
- e_forbidden:['ليس لديك صلاحية لهذا الإجراء','You do not have permission for this action'], e_last_admin:['لازم يفضل مدير نظام واحد على الأقل','At least one admin must remain'],
+ e_forbidden:['ليس لديك صلاحية لهذا الإجراء','You do not have permission for this action'], e_viewer_read_only:['صلاحيتك مشاهدة فقط، مش مسموح بالتعديل','Your role is read-only; changes are not allowed'], e_last_admin:['لازم يفضل مدير نظام واحد على الأقل','At least one admin must remain'],
  e_self:['لا يمكن تنفيذ هذا على حسابك الحالي','You cannot do this to your own account'], e_bad_login:['البريد أو كلمة المرور غير صحيحة','Incorrect email or password'],
  e_locked:['محاولات خاطئة كثيرة. جرّب بعد شوية','Too many failed attempts. Try again shortly'],
  e_locked_n:['محاولات خاطئة كثيرة على الحساب ده. جرّب بعد {n} دقيقة','Too many failed attempts for this account. Try again in {n} min'],
@@ -1189,7 +1189,7 @@ function agentForm(){
  modal(t('newAgent'),`<div class="grid2"><label class="field"><span>${t('name')} *</span><input type="text" id="agName" maxlength="60"></label>
   <label class="field"><span>${t('email')} *</span><input type="email" id="agEmail" maxlength="120" dir="ltr" autocomplete="off"></label></div>
   <div class="grid2"><label class="field"><span>${t('team')}</span><select id="agTeam">${S.teams.map(x=>opt(x.id,x.name)).join('')}</select></label>
-  ${F('auth')?`<label class="field"><span>${t('role')}</span><select id="agRole">${opt('agent',t('r_agent'))}${opt('admin',t('r_admin'))}</select></label>`:''}</div>
+  ${F('auth')?`<label class="field"><span>${t('role')}</span><select id="agRole">${opt('agent',t('r_agent'))}${opt('viewer',t('r_viewer'))}${opt('admin',t('r_admin'))}</select></label>`:''}</div>
   ${F('auth')?`<label class="field"><span>${t('password')}</span><input type="password" id="agPw" maxlength="200" dir="ltr" autocomplete="new-password"><small class="muted">${t('pwOptional')} · ${t('pwHint')}</small></label>`:''}
   <small class="ferr" id="agErr" role="alert"></small>`,
  `<button class="btn" data-act="mclose">${t('cancel')}</button><button class="btn pri" data-act="saveAgent">${t('save')}</button>`)}
@@ -1202,7 +1202,7 @@ async function saveAgent(){const er=$('#agErr');er.textContent='';
   closeModal();toast(t('saved'));softRender()}catch(e){er.textContent=errMsg(e.code)}}
 function accessForm(id){const a=agent(id);if(!a)return;U.form=id;
  modal(`${t('setAccess')} — ${a.name}`,`<div class="muted" dir="ltr" style="text-align:start">${esc(a.email)}</div>
-  <label class="field"><span>${t('role')}</span><select id="acRole">${opt('agent',t('r_agent'),a.role||'agent')}${opt('admin',t('r_admin'),a.role)}</select></label>
+  <label class="field"><span>${t('role')}</span><select id="acRole">${opt('agent',t('r_agent'),a.role||'agent')}${opt('viewer',t('r_viewer'),a.role)}${opt('admin',t('r_admin'),a.role)}</select></label>
   <label class="field"><span>${a.hasLogin?t('newPw'):t('password')+' *'}</span><input type="password" id="acPw" maxlength="200" dir="ltr" autocomplete="new-password"><small class="muted">${a.hasLogin?t('pwKeep'):t('pwHint')}</small></label>
   <small class="ferr" id="acErr" role="alert"></small>`,
  `${a.hasLogin&&a.id!==meId()?`<button class="btn danger" data-act="revoke" data-id="${a.id}">${t('revoke')}</button>`:''}<button class="btn" data-act="mclose">${t('cancel')}</button><button class="btn pri" data-act="saveAccess">${t('save')}</button>`,true)}
