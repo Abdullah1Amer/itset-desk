@@ -176,6 +176,9 @@ function diff(a, b, skip) {
 
 /* ======================= helpers ======================= */
 const roleMap = () => { const m = {}; for (const r of q.credAll.all()) m[r.agent_id] = r.role; return m; };
+/** DESK-GAP-002b: viewers are read-only, so they cannot own tickets. Agents that may be assigned (manually, by auto-assign
+ *  or by a maintenance plan); `keep` is the current assignee, which stays valid until someone changes it. */
+const assignableAgents = (keep) => { const roles = roleMap(); return S.agents.filter(a => roles[a.id] !== 'viewer' || a.id === keep); };
 const publicAgent = (a, roles) => Object.assign({}, a, { role: roles[a.id] || null, hasLogin: !!roles[a.id] });
 function publicState(role) {
   const roles = roleMap();
@@ -482,7 +485,7 @@ function afterTicketChange(orig, x, actor) {
 /** Creates a ticket (agents and portal). Links/creates the requester entity in the same transaction. */
 function createTicket(data, actor, extra) {
   const settings = Object.assign({}, S.settings);
-  const work = Object.assign({}, S, { settings, requesters: S.requesters.slice() });
+  const work = Object.assign({}, S, { settings, requesters: S.requesters.slice(), agents: assignableAgents() });
   const newReq = C.linkRequester(work, data, now());
   const x = C.newTicket(work, data, actor, now());
   if (extra) Object.assign(x, extra);
@@ -504,7 +507,7 @@ route('POST', '/api/tickets/:id/ops', 'user', (ctx) => {
   const orig = S.tickets.find(t => t.id === ctx.params.id); if (!orig) throw httpErr(404, 'not_found');
   const ids = new Set([orig.id]); ops.forEach(o => { if (o && typeof o.other === 'string') ids.add(o.other); });
   const clones = new Map(); ids.forEach(id => { const t = S.tickets.find(z => z.id === id); if (t) clones.set(id, clone(t)); });
-  const work = Object.assign({}, S, { tickets: S.tickets.map(t => clones.get(t.id) || t), requesters: S.requesters.slice() });
+  const work = Object.assign({}, S, { tickets: S.tickets.map(t => clones.get(t.id) || t), requesters: S.requesters.slice(), agents: assignableAgents(orig.assigneeId) });
   const x = clones.get(orig.id); const touched = new Map(); const newReqs = [];
   const isAdmin = ctx.user.role === 'admin';
   for (const op of ops) {
@@ -952,7 +955,8 @@ route('PUT', '/api/c/:coll/:id', 'user', (ctx) => {
   if (!need) throw httpErr(404, 'bad_coll');
   if (need === 'admin' && ctx.user.role !== 'admin') throw httpErr(403, 'forbidden');
   const before = S[coll].find(o => o.id === id);
-  const item = C.cleanEntity(S, coll, Object.assign({}, ctx.body, { id }), { by: ctx.user.id, now: now() });
+  const base = coll === 'plans' ? Object.assign({}, S, { agents: assignableAgents(before && before.assigneeId) }) : S; // GAP-002b: no viewer as plan assignee
+  const item = C.cleanEntity(base, coll, Object.assign({}, ctx.body, { id }), { by: ctx.user.id, now: now() });
   if (coll === 'requesters' && before && before.createdAt) item.createdAt = before.createdAt;
   if (coll === 'agents' && id === ctx.user.id && !item.active) throw C.err('self');
   putEnt(coll, item);
@@ -1091,7 +1095,7 @@ route('POST', '/api/import', 'admin', (ctx) => {
 /** Preventive maintenance: opens the tickets of every due plan (or one plan now, when forced). */
 function runMaintenanceTick(opts, actor) {
   const settings = Object.assign({}, S.settings);
-  const work = Object.assign({}, S, { settings, tickets: S.tickets.slice(), requesters: S.requesters.slice(), plans: S.plans.slice() });
+  const work = Object.assign({}, S, { settings, tickets: S.tickets.slice(), requesters: S.requesters.slice(), plans: S.plans.slice(), agents: assignableAgents() });
   const r = C.runMaintenance(work, now(), opts);
   if (!r.plans.length) return r;
   tx(() => { r.requesters.forEach(q2 => putEnt('requesters', q2)); r.created.forEach(t => putEnt('tickets', t)); r.plans.forEach(p => putEnt('plans', p)); if (r.created.length) kvPut('settings', settings); });

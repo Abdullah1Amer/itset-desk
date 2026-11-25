@@ -604,3 +604,34 @@ test('DESK-GAP-002: a database from before the viewer role is upgraded on start,
     assert.throws(() => db.prepare("INSERT INTO creds VALUES ('a4','scrypt$x','owner')").run(), /CHECK/);
   } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('DESK-GAP-002b: a viewer cannot be given tickets or plans; tickets it already owns stay editable', async () => {
+  await admin.put('/api/agents/a4/access', { role: 'agent', password: 'Viewer@12345' });
+  let st = (await admin.get('/api/bootstrap')).body.state;
+  const owned = st.tickets.find(x => x.status === 'progress' && x.assigneeId !== 'a4');
+  assert.equal((await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a4' }] })).status, 200, 'an agent can be assigned');
+  assert.equal((await admin.put('/api/agents/a4/access', { role: 'viewer' })).status, 200);
+  st = (await admin.get('/api/bootstrap')).body.state;
+  const other = st.tickets.find(x => x.status === 'progress' && x.assigneeId && x.assigneeId !== 'a4');
+  const r1 = await admin.post(`/api/tickets/${other.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a4' }] });
+  assert.equal(r1.status, 400, 'assigning to a viewer is refused'); assert.equal(r1.body.error, 'v_req2');
+  const r2 = await admin.post('/api/tickets', { title: 'Assigned to a viewer?', type: 'incident', categoryId: 'c5', impact: 3, urgency: 3, requester: { name: 'V' }, assigneeId: 'a4' });
+  assert.equal(r2.status, 400, 'creating a ticket for a viewer is refused');
+  // auto-assign skips viewers: a4's team (t1) gets new tickets, none goes to the viewer
+  const cat = st.categories.find(c => c.team === 't1');
+  for (let i = 0; i < 4; i++) {
+    const c = await admin.post('/api/tickets', { title: 'auto ' + i, type: 'incident', categoryId: cat.id, impact: 3, urgency: 3, requester: { name: 'V' } });
+    assert.equal(c.status, 200); assert.notEqual(c.body.ticket.assigneeId, 'a4', 'auto-assign never picks a viewer');
+  }
+  // the ticket it already owns: other edits still work, then it can be handed to someone else
+  const e = await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'edit', data: Object.assign({}, owned, { title: owned.title + ' (edited)', assigneeId: 'a4' }) }] });
+  assert.equal(e.status, 200, 'keeping the current viewer assignee is not an error'); assert.equal(e.body.tickets[0].assigneeId, 'a4');
+  assert.equal((await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a1' }] })).status, 200);
+  assert.equal((await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a4' }] })).status, 400, 'and cannot get it back');
+  // maintenance plans: a new plan cannot name a viewer; an existing one keeps it until changed
+  const pm = st.plans.find(p => p.assigneeId === 'a4');
+  const np = await admin.put('/api/c/plans/pmviewer', Object.assign({}, pm, { id: 'pmviewer', title: 'Viewer plan' }));
+  assert.equal(np.status, 200); assert.equal(np.body.item.assigneeId, '', 'new plan for a viewer is saved unassigned');
+  const kp = await admin.put(`/api/c/plans/${pm.id}`, Object.assign({}, pm, { title: pm.title + ' *' }));
+  assert.equal(kp.body.item.assigneeId, 'a4');
+});
