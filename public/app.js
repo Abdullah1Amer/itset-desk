@@ -126,7 +126,7 @@ const L={
  loadDemo:['تحميل بيانات تجريبية للتجربة (تذاكر وأصول وموظفين وهميين)','Load demo data to explore (sample tickets, assets and agents)'], startBtn:['ابدأ','Get started'],
  logout:['تسجيل الخروج','Sign out'], myAccount:['حسابي','My account'], changePw:['تغيير كلمة المرور','Change password'], currentPw:['كلمة المرور الحالية','Current password'], newPw:['كلمة المرور الجديدة','New password'],
  pwChanged:['تم تغيير كلمة المرور. الجلسات الأخرى اتقفلت.','Password changed. Other sessions were signed out.'],
- role:['الصلاحية','Role'], r_admin:['مدير النظام','Admin'], r_agent:['موظف دعم','Agent'], noLogin:['بدون دخول','No login'], access:['الدخول','Access'],
+ role:['الصلاحية','Role'], r_admin:['مدير النظام','Admin'], r_agent:['موظف دعم','Agent'], r_viewer:['مشاهد (قراءة فقط)','Viewer (read-only)'], noLogin:['بدون دخول','No login'], access:['الدخول','Access'],
  setAccess:['الصلاحية وكلمة المرور','Role & password'], revoke:['إلغاء الدخول','Revoke login'], newAgent:['إضافة موظف','Add agent'],
  pwOptional:['اختياري — اتركها فارغة لإضافة الموظف بدون دخول','Optional — leave empty to add without a login'], pwKeep:['اتركها فارغة للإبقاء على كلمة المرور الحالية','Leave empty to keep the current password'],
  confirmRevoke:['إلغاء دخول هذا الموظف؟ هيتعمل له تسجيل خروج فوراً.','Revoke this agent\'s login? They will be signed out immediately.'],
@@ -137,7 +137,7 @@ const L={
  /* server error codes */
  e_v_pw:['كلمة المرور لازم تكون 8 أحرف على الأقل','Password must be at least 8 characters'], e_dup_email:['البريد مستخدم لموظف آخر','Email already used by another agent'],
  e_dup_tag:['كود الأصل مستخدم بالفعل','Asset tag already exists'], e_in_use:['لا يمكن الحذف: العنصر مستخدم. عطّله أو انقل التذاكر أولاً.','Cannot delete: it is in use. Deactivate it or move its tickets first.'],
- e_forbidden:['ليس لديك صلاحية لهذا الإجراء','You do not have permission for this action'], e_last_admin:['لازم يفضل مدير نظام واحد على الأقل','At least one admin must remain'],
+ e_forbidden:['ليس لديك صلاحية لهذا الإجراء','You do not have permission for this action'], e_viewer_read_only:['صلاحيتك مشاهدة فقط، مش مسموح بالتعديل','Your role is read-only; changes are not allowed'], e_last_admin:['لازم يفضل مدير نظام واحد على الأقل','At least one admin must remain'],
  e_self:['لا يمكن تنفيذ هذا على حسابك الحالي','You cannot do this to your own account'], e_bad_login:['البريد أو كلمة المرور غير صحيحة','Incorrect email or password'],
  e_locked:['محاولات خاطئة كثيرة. جرّب بعد شوية','Too many failed attempts. Try again shortly'],
  e_locked_n:['محاولات خاطئة كثيرة على الحساب ده. جرّب بعد {n} دقيقة','Too many failed attempts for this account. Try again in {n} min'],
@@ -259,6 +259,20 @@ const asset=id=>S.assets.find(a=>a.id===id);
 const tk=id=>S.tickets.find(x=>x.id===id);
 const meId=()=>U.me&&U.me.id;
 const isAdmin=()=>U.me&&U.me.role==='admin';
+/* DESK-GAP-002b: the viewer role is read-only. The server refuses every write (GAP-002a); the UI hides the write controls,
+ * disables inline editors and ignores write actions, so a viewer never sees a button that can only fail. */
+const isViewer=()=>!!(U.me&&U.me.role==='viewer');
+const canAssign=a=>a.role!=='viewer';
+const RO_ACTS=new Set(['new','edit','delT','bulkApply','bulkDel','assignMe','st','csat','addCm','addCk','delCk','addWork','delWork','delFile','link','unlink','kbInsert',
+ 'saveTicket','assetForm','saveAsset','assetNewTicket','entDel','planForm','savePlan','planRun','kbForm','saveKb','rqNew','rqSave','rqMerge','agentForm','saveAgent',
+ 'accessForm','saveAccess','revoke','tokCreate','tokRevoke','importJson','doImport','restore','purge','emptyTrash','backupNow','calAddHol','calDelHol','saveCal','mailTest','addRow']);
+const RO_CH=new Set(['ck','tf','row','canned','set','sla','portal','cal','sel','selAll']);
+const RO_HIDE=[...RO_ACTS].map(a=>`[data-act="${a}"]`).concat(['.composer','#dropzone','[data-ch="sel"]','[data-ch="selAll"]']).join(',');
+function roLock(root){if(!isViewer())return;const r=root||document;
+ r.querySelectorAll(RO_HIDE).forEach(e=>{e.style.display='none'});
+ r.querySelectorAll(`${[...RO_CH].map(c=>`[data-ch="${c}"]`).join(',')},#cmBody,#attInput`).forEach(e=>{e.disabled=true});
+ r.querySelectorAll('.kcard[draggable="true"]').forEach(e=>{e.draggable=false;e.style.cursor='pointer'})}
+new MutationObserver(()=>roLock()).observe(document.documentElement,{childList:true,subtree:true});
 const agentName=id=>id==='requester'?t('requester'):id==='system'?t('system'):(id&&agent(id)?.name)||(id?'—':t('unassigned'));
 const sla=x=>C.sla(S,x,now()), resp=x=>C.resp(S,x,now()), openLoad=id=>C.openLoad(S,id);
 
@@ -324,7 +338,7 @@ const pChip=p=>`<span class="chip plain p${p} mono">P${p}</span>`;
 const tyLbl=y=>`<span class="type ty-${y}"><i></i>${t('tys_'+y)}</span>`;
 const who=id=>id?`<span class="who"><span class="av">${esc(initials(agentName(id)))}</span>${esc(agentName(id))}</span>`:`<span class="muted">${t('unassigned')}</span>`;
 const opt=(v,l,sel)=>`<option value="${esc(v)}"${String(sel)===String(v)?' selected':''}>${esc(l)}</option>`;
-const agentOpts=(sel,withNone=true)=>(withNone?opt('',t('unassigned'),sel||''):'')+S.agents.filter(a=>a.active||a.id===sel).map(a=>opt(a.id,a.name+(a.active?'':' (—)'),sel)).join('');
+const agentOpts=(sel,withNone=true)=>(withNone?opt('',t('unassigned'),sel||''):'')+S.agents.filter(a=>(a.active&&canAssign(a))||a.id===sel).map(a=>opt(a.id,a.name+(a.active?'':' (—)'),sel)).join('');
 const catOpts=sel=>S.categories.map(c=>opt(c.id,c.name,sel)).join('');
 function toast(msg,type){const el=document.createElement('div');el.className='toast'+(type==='err'?' err':'');el.textContent=msg;$('#toasts').appendChild(el);setTimeout(()=>el.remove(),3600)}
 function slaChip(x){const s=sla(x);if(s.remWork!=null&&!s.done&&s.st!=='breached'&&s.st!=='paused')s.rem=s.remWork;
@@ -504,7 +518,7 @@ function vList(){
  <div class="quick">${qs.map(q=>`<button class="${f.quick===q?'on':''}" data-act="quick" data-q="${q}">${t('q_'+q)}<span class="c num">${cnt(q)}</span></button>`).join('')}</div>
  ${filterBar(true)}
  ${U.sel.size?`<div class="bulk"><b class="num">${U.sel.size}</b> ${t('selected')}
-   <select id="bulkAssign" aria-label="${t('assignTo')}"><option value="">${t('assignTo')}</option>${opt('none',t('unassigned'))}${S.agents.filter(a=>a.active).map(a=>opt(a.id,a.name)).join('')}</select>
+   <select id="bulkAssign" aria-label="${t('assignTo')}"><option value="">${t('assignTo')}</option>${opt('none',t('unassigned'))}${S.agents.filter(a=>a.active&&canAssign(a)).map(a=>opt(a.id,a.name)).join('')}</select>
    <select id="bulkStatus" aria-label="${t('setStatus')}"><option value="">${t('setStatus')}</option>${STATUSES.map(s=>opt(s,t('st_'+s))).join('')}</select>
    <button class="btn sm pri" data-act="bulkApply">${t('apply')}</button>${isAdmin()?`<button class="btn sm danger" data-act="bulkDel">${t('del')}</button>`:''}
    <button class="btn sm ghost" data-act="bulkClear">${t('cancel')}</button></div>`:''}
@@ -550,7 +564,7 @@ function bindDnD(){
  document.querySelectorAll('.col').forEach(col=>{
   col.addEventListener('dragover',e=>{e.preventDefault();col.classList.add('over')});
   col.addEventListener('dragleave',()=>col.classList.remove('over'));
-  col.addEventListener('drop',async e=>{e.preventDefault();col.classList.remove('over');const x=tk(e.dataTransfer.getData('text/plain'));if(!x)return;
+  col.addEventListener('drop',async e=>{e.preventDefault();col.classList.remove('over');if(isViewer())return;const x=tk(e.dataTransfer.getData('text/plain'));if(!x)return;
    const to=col.dataset.col;if(x.status!==to&&await ops(x.id,[{op:'set',key:'status',value:to}]))toast(`${x.key} → ${t('st_'+to)}`)});
  });
 }
@@ -697,7 +711,7 @@ function ticketForm(x,preset){
   <div class="grid3"><label class="field"><span>${t('reqName')} *</span><input type="text" id="fRn" maxlength="200" list="rqList" autocomplete="off" placeholder="${t('pickRequester')}" value="${esc(v.requester?.name)}"><small class="ferr" id="eRn"></small></label>
    <label class="field"><span>${t('reqEmail')}</span><input type="email" id="fRe" maxlength="120" value="${esc(v.requester?.email)}" dir="ltr"><small class="ferr" id="eRe"></small></label>
    <label class="field"><span>${t('reqDept')}</span><input type="text" id="fRd" maxlength="60" value="${esc(v.requester?.dept)}"></label></div>
-  <div class="grid2"><label class="field"><span>${t('assignee')}</span><select id="fAs">${x?agentOpts(v.assigneeId||'',true):opt('',S.settings.autoAssign?t('autoAssign'):t('unassigned'),'')+S.agents.filter(a=>a.active).map(a=>opt(a.id,a.name)).join('')}</select></label>
+  <div class="grid2"><label class="field"><span>${t('assignee')}</span><select id="fAs">${x?agentOpts(v.assigneeId||'',true):opt('',S.settings.autoAssign?t('autoAssign'):t('unassigned'),'')+S.agents.filter(a=>a.active&&canAssign(a)).map(a=>opt(a.id,a.name)).join('')}</select></label>
    <label class="field"><span>${t('asset')}</span><select id="fAsset">${opt('',t('none'),v.assetId||'')}${S.assets.map(a=>opt(a.id,a.tag+' — '+a.name,v.assetId)).join('')}</select></label></div>
   <label class="field"><span>${t('tags')}</span><input type="text" id="fTags" value="${esc((v.tags||[]).join(', '))}" placeholder="${t('tagsHint')}"></label>
   <label class="field"><span>${t('description')}</span><textarea id="fDesc" rows="5" maxlength="5000">${esc(v.desc)}</textarea></label>`,
@@ -858,7 +872,7 @@ function planForm(id){const p=id?(S.plans||[]).find(z=>z.id===id):{title:'',desc
   <label class="field"><span>${t('nextDue')} *</span><input type="date" id="pNext" value="${esc(p.nextDue)}"></label>
   <label class="field"><span>${t('leadDays')}</span><input type="number" id="pLead" min="0" max="30" value="${esc(p.leadDays||0)}"><small class="muted">${t('leadHint')}</small></label></div>
   <small class="ferr" id="ePSched"></small>
-  <label class="field"><span>${t('assignee')}</span><select id="pAs">${opt('',t('byTeam'),p.assigneeId)}${S.agents.filter(a=>a.active||a.id===p.assigneeId).map(a=>opt(a.id,a.name,p.assigneeId)).join('')}</select></label>
+  <label class="field"><span>${t('assignee')}</span><select id="pAs">${opt('',t('byTeam'),p.assigneeId)}${S.agents.filter(a=>(a.active&&canAssign(a))||a.id===p.assigneeId).map(a=>opt(a.id,a.name,p.assigneeId)).join('')}</select></label>
   <label class="field"><span>${t('checklist')}</span><textarea id="pCk" rows="4" maxlength="6000" placeholder="${t('ckPh')}">${esc((p.checklist||[]).join('\n'))}</textarea><small class="muted">${t('ckHint')}</small></label>
   <label style="display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="pActive" ${p.active?'checked':''}> ${t('planActive')}</label>`,
  `<button class="btn" data-act="mclose">${t('cancel')}</button><button class="btn pri" data-act="savePlan">${t('save')}</button>`)}
@@ -1025,8 +1039,8 @@ document.addEventListener('paste',e=>{if(!S||!U.open||$('#modal').innerHTML)retu
 const hasFiles=e=>e.dataTransfer&&[...(e.dataTransfer.types||[])].includes('Files');
 document.addEventListener('dragover',e=>{if(S&&U.open&&hasFiles(e)){e.preventDefault();$('.drawer')?.classList.add('dropping')}});
 document.addEventListener('dragleave',e=>{if(e.target===document.documentElement||!e.relatedTarget)$('.drawer')?.classList.remove('dropping')});
-document.addEventListener('drop',e=>{if(S&&U.open&&hasFiles(e)){e.preventDefault();$('.drawer')?.classList.remove('dropping');uploadFiles(U.open,e.dataTransfer.files)}});
-document.addEventListener('change',e=>{if(e.target.id==='attInput'&&U.open){uploadFiles(U.open,e.target.files);e.target.value=''}});
+document.addEventListener('drop',e=>{if(S&&U.open&&hasFiles(e)&&!isViewer()){e.preventDefault();$('.drawer')?.classList.remove('dropping');uploadFiles(U.open,e.dataTransfer.files)}});
+document.addEventListener('change',e=>{if(e.target.id==='attInput'&&U.open&&!isViewer()){uploadFiles(U.open,e.target.files);e.target.value=''}});
 
 /* ================= Notifications ================= */
 function notifText(n){const by=n.fromRequester?t('requester'):n.by?agentName(n.by):t('system');
@@ -1189,7 +1203,7 @@ function agentForm(){
  modal(t('newAgent'),`<div class="grid2"><label class="field"><span>${t('name')} *</span><input type="text" id="agName" maxlength="60"></label>
   <label class="field"><span>${t('email')} *</span><input type="email" id="agEmail" maxlength="120" dir="ltr" autocomplete="off"></label></div>
   <div class="grid2"><label class="field"><span>${t('team')}</span><select id="agTeam">${S.teams.map(x=>opt(x.id,x.name)).join('')}</select></label>
-  ${F('auth')?`<label class="field"><span>${t('role')}</span><select id="agRole">${opt('agent',t('r_agent'))}${opt('admin',t('r_admin'))}</select></label>`:''}</div>
+  ${F('auth')?`<label class="field"><span>${t('role')}</span><select id="agRole">${opt('agent',t('r_agent'))}${opt('viewer',t('r_viewer'))}${opt('admin',t('r_admin'))}</select></label>`:''}</div>
   ${F('auth')?`<label class="field"><span>${t('password')}</span><input type="password" id="agPw" maxlength="200" dir="ltr" autocomplete="new-password"><small class="muted">${t('pwOptional')} · ${t('pwHint')}</small></label>`:''}
   <small class="ferr" id="agErr" role="alert"></small>`,
  `<button class="btn" data-act="mclose">${t('cancel')}</button><button class="btn pri" data-act="saveAgent">${t('save')}</button>`)}
@@ -1202,7 +1216,7 @@ async function saveAgent(){const er=$('#agErr');er.textContent='';
   closeModal();toast(t('saved'));softRender()}catch(e){er.textContent=errMsg(e.code)}}
 function accessForm(id){const a=agent(id);if(!a)return;U.form=id;
  modal(`${t('setAccess')} — ${a.name}`,`<div class="muted" dir="ltr" style="text-align:start">${esc(a.email)}</div>
-  <label class="field"><span>${t('role')}</span><select id="acRole">${opt('agent',t('r_agent'),a.role||'agent')}${opt('admin',t('r_admin'),a.role)}</select></label>
+  <label class="field"><span>${t('role')}</span><select id="acRole">${opt('agent',t('r_agent'),a.role||'agent')}${opt('viewer',t('r_viewer'),a.role)}${opt('admin',t('r_admin'),a.role)}</select></label>
   <label class="field"><span>${a.hasLogin?t('newPw'):t('password')+' *'}</span><input type="password" id="acPw" maxlength="200" dir="ltr" autocomplete="new-password"><small class="muted">${a.hasLogin?t('pwKeep'):t('pwHint')}</small></label>
   <small class="ferr" id="acErr" role="alert"></small>`,
  `${a.hasLogin&&a.id!==meId()?`<button class="btn danger" data-act="revoke" data-id="${a.id}">${t('revoke')}</button>`:''}<button class="btn" data-act="mclose">${t('cancel')}</button><button class="btn pri" data-act="saveAccess">${t('save')}</button>`,true)}
@@ -1245,6 +1259,7 @@ document.addEventListener('click',async e=>{
  if(a==='mbg'&&e.target!==el)return;
  if(a==='toggleLang'){lang=lang==='ar'?'en':'ar';prefs.lang=lang;savePrefs();return showAuth()}
  if(!S&&a!=='mclose')return;
+ if(isViewer()&&RO_ACTS.has(a)){toast(t('e_viewer_read_only'),'err');return}
  switch(a){
   case'view':U.view=el.dataset.v;U.sel.clear();try{history.replaceState(null,'','#'+U.view)}catch(_){}renderNav();renderMain();window.scrollTo(0,0);break;
   case'new':ticketForm();break;
@@ -1352,6 +1367,7 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',async e=>{
  const el=e.target.closest('[data-ch]');if(!el||!S)return;const c=el.dataset.ch,x=U.open?tk(U.open):null;
+ if(isViewer()&&RO_CH.has(c)){toast(t('e_viewer_read_only'),'err');renderMain();renderDrawer();return}
  switch(c){
   case'f':U.f[el.dataset.k]=el.value;U.sel.clear();renderMain();break;
   case'sel':el.checked?U.sel.add(el.dataset.id):U.sel.delete(el.dataset.id);renderMain();break;
@@ -1402,7 +1418,7 @@ document.addEventListener('keydown',e=>{
  if(!S)return;
  const tg=e.target.tagName;if(/INPUT|TEXTAREA|SELECT/.test(tg)||e.ctrlKey||e.metaKey||e.altKey)return;
  if($('#modal').innerHTML)return;
- if(e.key==='n'||e.key==='N'||e.key==='ى'){e.preventDefault();ticketForm()}
+ if((e.key==='n'||e.key==='N'||e.key==='ى')&&!isViewer()){e.preventDefault();ticketForm()}
  else if(e.key==='/'){e.preventDefault();$('#gsearch')?.focus()}
  else if(e.key==='Enter'&&e.target.classList.contains('kcard'))openTicket(e.target.dataset.id);
 });

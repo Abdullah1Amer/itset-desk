@@ -548,3 +548,90 @@ test('DESK-GAP-005: typed link through the API is saved on both tickets with the
   assert.ok(!T2(dup.id).links.includes(orig.id) && !(orig.id in T2(dup.id).linkTypes), 'unlink from the other side clears both');
   assert.equal(T2(dup.id).linkTypes[prob.id], 'caused_by');
 });
+
+test('DESK-GAP-002: viewer role can read everything an agent can but cannot change data', async () => {
+  const viewer = client();
+  const g = await admin.put('/api/agents/a4/access', { role: 'viewer', password: 'Viewer@12345' });
+  assert.equal(g.status, 200); assert.equal(g.body.item.role, 'viewer');
+  assert.equal((await admin.put('/api/agents/a4/access', { role: 'owner' })).body.error, 'v_req2', 'unknown roles are still rejected');
+  assert.equal((await viewer.post('/api/login', { email: 'yasmin.fouad@example.com', password: 'Viewer@12345' })).status, 200);
+  const boot = await viewer.get('/api/bootstrap');
+  assert.equal(boot.status, 200); assert.equal(boot.body.me.role, 'viewer');
+  assert.ok(boot.body.state.tickets.length > 0, 'viewer reads tickets'); assert.equal(boot.body.state.trash, undefined, 'no trash for viewers');
+  const tk = boot.body.state.tickets[0];
+  assert.equal((await viewer.get('/api/notifications')).status, 200);
+  for (const [m, u, b] of [['post', '/api/tickets', { title: 'Viewer should not create this', type: 'incident', categoryId: 'c5', impact: 2, urgency: 2, requester: { name: 'V' } }],
+    ['post', `/api/tickets/${tk.id}/ops`, { ops: [{ op: 'comment', kind: 'internal', body: 'viewer note' }] }],
+    ['put', '/api/c/requesters/vw1', { name: 'Viewer made this' }], ['put', '/api/c/assets/vw1', { tag: 'VW-1', name: 'x' }],
+    ['post', '/api/me/tokens', { name: 'mcp', scope: 'read', days: 30 }], ['put', '/api/settings', { sla: {} }]]) {
+    const r = m === 'post' ? await viewer.post(u, b) : await viewer.put(u, b);
+    assert.equal(r.status, 403, `${m.toUpperCase()} ${u} must be refused`);
+  }
+  assert.equal((await viewer.post('/api/tickets', { title: 'x' })).body.error, 'viewer_read_only');
+  const after = (await admin.get('/api/bootstrap')).body.state;
+  assert.ok(!after.tickets.some(t => t.title === 'Viewer should not create this')); assert.ok(!after.requesters.some(r => r.id === 'vw1'));
+  assert.ok(!after.tickets.find(t => t.id === tk.id).comments.some(c => c.body === 'viewer note'));
+  assert.equal((await viewer.put('/api/me/prefs', { lang: 'en' })).status, 200, 'own preferences stay editable');
+  assert.equal((await viewer.post('/api/notifications/read', {})).status, 200, 'own notifications can be marked read');
+  // role changes apply to the live session immediately: promote → can write, demote → read-only again
+  await admin.put('/api/agents/a4/access', { role: 'agent' });
+  assert.equal((await viewer.post(`/api/tickets/${tk.id}/ops`, { ops: [{ op: 'comment', kind: 'internal', body: 'now an agent' }] })).status, 200);
+  await admin.put('/api/agents/a4/access', { role: 'viewer' });
+  assert.equal((await viewer.post(`/api/tickets/${tk.id}/ops`, { ops: [{ op: 'comment', kind: 'internal', body: 'viewer again' }] })).status, 403);
+  const a = await admin.get('/api/audit?limit=50');
+  assert.ok(a.body.rows.some(x => x.action === 'agent.access' && /viewer/.test(JSON.stringify(x.detail))), 'role change to viewer is audited');
+});
+
+test('DESK-GAP-002: a database from before the viewer role is upgraded on start, keeping its logins', async () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'itset-mig-'));
+  const old = new DatabaseSync(path.join(dir, 'servicedesk.db'));
+  old.exec("CREATE TABLE creds (agent_id TEXT PRIMARY KEY, hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','agent')));" +
+    "INSERT INTO creds VALUES ('a1','scrypt$old-hash','admin'),('a2','scrypt$old-hash-2','agent');");
+  old.close();
+  const port = await freePort();
+  const p = spawn(process.execPath, ['server.js'], { cwd: ROOT, env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dir, HOST: '127.0.0.1', AUTO_BACKUP_HOURS: '0', SMTP_HOST: '' }), stdio: 'ignore' });
+  try {
+    let up = false; for (let i = 0; i < 50 && !up; i++) { try { up = (await fetch(`http://127.0.0.1:${port}/healthz`)).ok; } catch (e) { await sleep(100); } }
+    assert.ok(up, 'server starts on the old database');
+  } finally { p.kill('SIGTERM'); await new Promise(r => p.once('exit', r)); }
+  const db = new DatabaseSync(path.join(dir, 'servicedesk.db'));
+  try {
+    assert.match(db.prepare("SELECT sql FROM sqlite_master WHERE name='creds'").get().sql, /'viewer'/);
+    assert.deepEqual(db.prepare('SELECT agent_id, hash, role FROM creds ORDER BY agent_id').all().map(r => Object.assign({}, r)),
+      [{ agent_id: 'a1', hash: 'scrypt$old-hash', role: 'admin' }, { agent_id: 'a2', hash: 'scrypt$old-hash-2', role: 'agent' }]);
+    db.prepare("INSERT INTO creds VALUES ('a3','scrypt$x','viewer')").run();
+    assert.throws(() => db.prepare("INSERT INTO creds VALUES ('a4','scrypt$x','owner')").run(), /CHECK/);
+  } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('DESK-GAP-002b: a viewer cannot be given tickets or plans; tickets it already owns stay editable', async () => {
+  await admin.put('/api/agents/a4/access', { role: 'agent', password: 'Viewer@12345' });
+  let st = (await admin.get('/api/bootstrap')).body.state;
+  const owned = st.tickets.find(x => x.status === 'progress' && x.assigneeId !== 'a4');
+  assert.equal((await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a4' }] })).status, 200, 'an agent can be assigned');
+  assert.equal((await admin.put('/api/agents/a4/access', { role: 'viewer' })).status, 200);
+  st = (await admin.get('/api/bootstrap')).body.state;
+  const other = st.tickets.find(x => x.status === 'progress' && x.assigneeId && x.assigneeId !== 'a4');
+  const r1 = await admin.post(`/api/tickets/${other.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a4' }] });
+  assert.equal(r1.status, 400, 'assigning to a viewer is refused'); assert.equal(r1.body.error, 'v_req2');
+  const r2 = await admin.post('/api/tickets', { title: 'Assigned to a viewer?', type: 'incident', categoryId: 'c5', impact: 3, urgency: 3, requester: { name: 'V' }, assigneeId: 'a4' });
+  assert.equal(r2.status, 400, 'creating a ticket for a viewer is refused');
+  // auto-assign skips viewers: a4's team (t1) gets new tickets, none goes to the viewer
+  const cat = st.categories.find(c => c.team === 't1');
+  for (let i = 0; i < 4; i++) {
+    const c = await admin.post('/api/tickets', { title: 'auto ' + i, type: 'incident', categoryId: cat.id, impact: 3, urgency: 3, requester: { name: 'V' } });
+    assert.equal(c.status, 200); assert.notEqual(c.body.ticket.assigneeId, 'a4', 'auto-assign never picks a viewer');
+  }
+  // the ticket it already owns: other edits still work, then it can be handed to someone else
+  const e = await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'edit', data: Object.assign({}, owned, { title: owned.title + ' (edited)', assigneeId: 'a4' }) }] });
+  assert.equal(e.status, 200, 'keeping the current viewer assignee is not an error'); assert.equal(e.body.tickets[0].assigneeId, 'a4');
+  assert.equal((await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a1' }] })).status, 200);
+  assert.equal((await admin.post(`/api/tickets/${owned.id}/ops`, { ops: [{ op: 'set', key: 'assigneeId', value: 'a4' }] })).status, 400, 'and cannot get it back');
+  // maintenance plans: a new plan cannot name a viewer; an existing one keeps it until changed
+  const pm = st.plans.find(p => p.assigneeId === 'a4');
+  const np = await admin.put('/api/c/plans/pmviewer', Object.assign({}, pm, { id: 'pmviewer', title: 'Viewer plan' }));
+  assert.equal(np.status, 200); assert.equal(np.body.item.assigneeId, '', 'new plan for a viewer is saved unassigned');
+  const kp = await admin.put(`/api/c/plans/${pm.id}`, Object.assign({}, pm, { title: pm.title + ' *' }));
+  assert.equal(kp.body.item.assigneeId, 'a4');
+});
